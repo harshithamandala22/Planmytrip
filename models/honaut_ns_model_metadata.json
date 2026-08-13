@@ -1,0 +1,42 @@
+{
+  "ticker": "HONAUT.NS",
+  "model": "Linear Regression",
+  "features": [
+    "Open",
+    "High",
+    "Low",
+    "Close",
+    "Volume",
+    "Return_1d",
+    "SMA_10",
+    "SMA_20",
+    "EMA_10",
+    "Volatility_10",
+    "RSI_14",
+    "MACD",
+    "MACD_Signal",
+    "BB_Upper",
+    "BB_Lower",
+    "ATR_14",
+    "Close_Lag_1",
+    "Close_Lag_2",
+    "Close_Lag_3",
+    "Close_Lag_5",
+    "Close_Lag_7",
+    "Close_Lag_14",
+    "Rolling_Mean_5",
+    "Rolling_Std_5",
+    "Rolling_Mean_10",
+    "Rolling_Std_10",
+    "Rolling_Mean_20",
+    "Rolling_Std_20"
+  ],
+  "training_start": "2018-01-01",
+  "rmse": 624.215832617561,
+  "directional_accuracy": 49.4061757719715,
+  "arima_order": [
+    0,
+    1,
+    0
+  ]
+}
