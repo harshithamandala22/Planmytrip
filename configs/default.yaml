@@ -1,0 +1,412 @@
+# Reinforcement Learning for Risk-Aware Portfolio Optimization
+# Default configuration — all magic numbers live here.
+
+seed: 42
+
+# Asset universe (8 diversified asset classes)
+assets:
+  tickers:
+    - SPY
+    - QQQ
+    - IEF
+    - TLT
+    - GLD
+    - VNQ
+    - DBC
+    - EFA
+  n_assets: 8
+
+# Real historical market data (Phase 2)
+data:
+  source: "yfinance"
+  tickers:
+    - SPY
+    - QQQ
+    - IEF
+    - TLT
+    - GLD
+    - VNQ
+    - DBC
+    - EFA
+  start_date: "2010-01-01"
+  end_date: null                    # null = download through latest available
+  cache_path: "data/processed/etf_returns.parquet"
+  metadata_path: "data/processed/etf_returns.metadata.json"
+  smoke_test_days: 252              # trailing days used in real-data smoke test
+
+# Correlated heterogeneous GBM synthetic market (Phase 3)
+gbm:
+  n_assets: 8
+  asset_names:
+    - "Equity_Broad"
+    - "Equity_Growth"
+    - "Bonds_Short"
+    - "Bonds_Long"
+    - "Gold"
+    - "Real_Estate"
+    - "Commodities"
+    - "Equity_Intl"
+  n_trajectories: 1000              # scale to 100K+ for RL training
+  trajectory_length: 252            # trading days per path (~1 year)
+  dt: 0.003968                      # 1/252
+  chunk_size: 100                   # memory-safe batch size for large runs
+  seed: 42                          # GBM-specific seed (falls back to global seed)
+  # Annualized expected returns (generic synthetic assets, not real ETF claims)
+  expected_returns: [0.08, 0.10, 0.03, 0.04, 0.05, 0.07, 0.04, 0.06]
+  # Annualized volatilities
+  volatilities: [0.16, 0.22, 0.06, 0.12, 0.15, 0.18, 0.20, 0.17]
+  initial_prices: [100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0]
+  # Realistic diversified correlation structure (symmetric, unit diagonal, PSD)
+  correlation_matrix:
+    - [1.00, 0.90, 0.20, 0.10, 0.00, 0.60, 0.30, 0.70]
+    - [0.90, 1.00, 0.15, 0.05, -0.05, 0.55, 0.25, 0.65]
+    - [0.20, 0.15, 1.00, 0.80, -0.05, 0.15, 0.10, 0.20]
+    - [0.10, 0.05, 0.80, 1.00, -0.10, 0.10, 0.05, 0.15]
+    - [0.00, -0.05, -0.05, -0.10, 1.00, 0.10, 0.20, 0.05]
+    - [0.60, 0.55, 0.15, 0.10, 0.10, 1.00, 0.25, 0.50]
+    - [0.30, 0.25, 0.10, 0.05, 0.20, 0.25, 1.00, 0.35]
+    - [0.70, 0.65, 0.20, 0.15, 0.05, 0.50, 0.35, 1.00]
+
+# Portfolio environment
+environment:
+  initial_portfolio_value: 100000.0
+  lookback_window: 20           # observation: L * n_assets returns + n_assets weights
+  max_position_size: 1.0        # max weight per asset (1.0 = no cap beyond normalization)
+  transaction_cost_bps: 10.0    # basis points on turnover
+  slippage_bps: 0.0             # Phase 8
+  turnover_penalty: 0.0         # Phase 8
+  drawdown_penalty: 0.0         # Phase 8
+  cvar_penalty: 0.0             # Phase 8 (prefer risk.cvar; kept for env kwargs)
+  max_turnover: null            # Phase 8: null = no constraint
+
+# Risk controls (Phase 8). Defaults keep Phases 1–7 behavior unchanged.
+risk_aware: false
+risk:
+  enabled: false
+  max_position: 0.25            # applied when risk_aware / position_constraint.enabled
+  position_constraint:
+    enabled: false
+  cvar:
+    enabled: false
+    confidence_level: 0.95
+    window: 60
+    penalty_coefficient: 0.0    # reward shaping only; does not change wealth
+  drawdown:
+    enabled: false
+    penalty_coefficient: 0.0    # reward shaping only
+  turnover_penalty:
+    enabled: false
+    coefficient: 0.0            # reward shaping only (txn costs are separate)
+  slippage:
+    enabled: false
+    rate: 0.0                   # decimal, e.g. 0.0005 = 5 bps; economic cost
+
+# Evaluation
+evaluation:
+  risk_free_rate: 0.02          # annualized
+  trading_days_per_year: 252
+  confidence_level: 0.95        # for CVaR (Phase 8)
+
+# Training (placeholder defaults; PPO section below is authoritative for Phase 5)
+training:
+  total_timesteps: 10000
+  eval_episodes: 5
+
+# PPO agent (Phase 5)
+ppo:
+  seeds: [42, 43, 44]           # infrastructure for multi-seed reporting
+  n_envs: 1
+  total_timesteps: 20000
+  learning_rate: 0.0003
+  n_steps: 256
+  batch_size: 64
+  n_epochs: 10
+  gamma: 0.99
+  gae_lambda: 0.95
+  clip_range: 0.2
+  ent_coef: 0.0
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+  net_arch: [64, 64]
+  verbose: 0
+  tensorboard: false
+  checkpoint_path: "results/ppo"
+  # Train/eval split for synthetic data (different seeds, no shared paths)
+  train:
+    n_trajectories: 8
+    trajectory_length: 252
+    seed: 42
+  eval:
+    n_trajectories: 1
+    trajectory_length: 252
+    seed: 999                   # must differ from training seed
+  smoke:
+    n_trajectories: 4
+    trajectory_length: 252
+    total_timesteps: 2048
+    n_steps: 128
+    batch_size: 64
+    n_epochs: 4
+    n_envs: 1
+    train_seed: 42
+    eval_seed: 999
+
+# SAC agent (Phase 6) — same observation/action/reward as PPO
+sac:
+  seeds: [42, 43, 44]
+  n_envs: 1
+  total_timesteps: 20000
+  learning_rate: 0.0003
+  buffer_size: 50000
+  learning_starts: 256
+  batch_size: 64
+  tau: 0.005
+  gamma: 0.99
+  train_freq: 1
+  gradient_steps: 1
+  ent_coef: "auto"              # automatic entropy temperature
+  net_arch: [64, 64]
+  verbose: 0
+  tensorboard: false
+  checkpoint_path: "results/sac"
+  train:
+    n_trajectories: 8
+    trajectory_length: 252
+    seed: 42
+  eval:
+    n_trajectories: 1
+    trajectory_length: 252
+    seed: 999                   # must differ from training seed
+  smoke:
+    n_trajectories: 4
+    trajectory_length: 252
+    total_timesteps: 2048
+    buffer_size: 10000
+    learning_starts: 256
+    batch_size: 64
+    train_freq: 1
+    gradient_steps: 1
+    n_envs: 1
+    train_seed: 42
+    eval_seed: 999
+
+# DQN agent (Phase 7) — discrete allocations, NOT continuous weights
+dqn:
+  seeds: [42, 43, 44]
+  n_envs: 1
+  total_timesteps: 20000
+  learning_rate: 0.0001
+  buffer_size: 50000
+  learning_starts: 256
+  batch_size: 32
+  gamma: 0.99
+  train_freq: 4
+  gradient_steps: 1
+  target_update_interval: 250
+  exploration_fraction: 0.2
+  exploration_initial_eps: 1.0
+  exploration_final_eps: 0.05
+  net_arch: [64, 64]
+  verbose: 0
+  tensorboard: false
+  checkpoint_path: "results/dqn"
+  # Coarse simplex grid. 8 assets @ 0.25 → 330 vectors; max_actions caps DQN size.
+  action_space:
+    granularity: 0.25
+    max_actions: 64
+    include_equal_weight: true
+  train:
+    n_trajectories: 8
+    trajectory_length: 252
+    seed: 42
+  eval:
+    n_trajectories: 1
+    trajectory_length: 252
+    seed: 999
+  smoke:
+    n_trajectories: 4
+    trajectory_length: 252
+    total_timesteps: 2048
+    buffer_size: 10000
+    learning_starts: 256
+    batch_size: 32
+    train_freq: 4
+    gradient_steps: 1
+    target_update_interval: 250
+    exploration_fraction: 0.5
+    n_envs: 1
+    max_actions: 64
+    train_seed: 42
+    eval_seed: 999
+
+# HMM market regimes (Phase 9). Default off: observation shape unchanged.
+regime:
+  enabled: false
+  n_regimes: 3
+  encoding: onehot              # onehot | index
+  vol_window: 21                # causal trailing volatility window (days)
+  proxy: SPY                    # ticker for real data; use equal_weight for synthetic
+  covariance_type: diag
+  n_iter: 100
+  random_state: 42
+  min_covar: 1.0e-6
+  train:
+    start_date: "2010-01-01"
+    end_date: "2018-12-31"
+  eval:
+    start_date: "2019-01-01"
+    end_date: "2023-12-31"
+
+# Walk-forward out-of-sample evaluation (Phase 10).
+# Metrics are computed from concatenated test windows only.
+# Do not treat target CAGR/Sharpe numbers as acceptance criteria.
+walk_forward:
+  enabled: true
+  scheme: sliding                 # sliding | expanding
+  calendar: true                  # year-based folds when dates are available
+  train_years: 5
+  validation_years: 1
+  test_years: 1
+  step_years: 1
+  min_train_observations: 252
+  refit_frequency: 1              # 1 = refit every fold
+  select_on_validation: false     # if true, Markowitz lambda is chosen on validation only
+  markowitz_lambda_grid: [1.0, 2.0, 5.0]
+  seeds: [42, 43, 44]
+  algorithms: [equal_weight, buy_and_hold, markowitz, ppo, sac, dqn]
+  variants: [base]                # base | risk | risk_regime
+  fit_hmm: true
+  # Index-based windows (used when calendar: false, e.g. synthetic smoke)
+  train_obs: 80
+  val_obs: 0
+  test_obs: 30
+  step_obs: 30
+  # Optional extra GBM for RL (independent of test returns). 0 = train window only.
+  synthetic:
+    n_trajectories: 0
+    n_used: 0
+    seed: 42
+  # Untuned risk overlay for risk / risk_regime variants (not optimized).
+  risk_overlay:
+    enable_slippage: false        # keep wealth costs comparable across variants
+    slippage_rate: 0.0005
+    turnover_coefficient: 0.05
+    drawdown_coefficient: 1.0
+    cvar_coefficient: 1.0
+  smoke:
+    calendar: false
+    train_years: 1
+    validation_years: 0
+    test_years: 1
+    step_years: 1
+    train_obs: 80
+    val_obs: 0
+    test_obs: 30
+    step_obs: 30
+    max_folds: 2
+    min_train_observations: 40
+    seeds: [42]
+    algorithms: [equal_weight, buy_and_hold, markowitz, ppo, sac, dqn]
+    variants: [base]
+    fit_hmm: true
+    select_on_validation: false
+    refit_frequency: 1
+    synthetic:
+      n_trajectories: 0
+      n_used: 0
+      seed: 42
+    environment:
+      lookback_window: 5
+    regime:
+      enabled: false
+      vol_window: 8
+      n_iter: 20
+      proxy: equal_weight
+      n_regimes: 3
+    ppo:
+      total_timesteps: 256
+      n_steps: 64
+      batch_size: 64
+      n_epochs: 2
+      n_envs: 1
+      verbose: 0
+    sac:
+      total_timesteps: 256
+      buffer_size: 2000
+      learning_starts: 32
+      batch_size: 64
+      verbose: 0
+    dqn:
+      total_timesteps: 256
+      buffer_size: 2000
+      learning_starts: 32
+      batch_size: 32
+      verbose: 0
+  pilot:
+    calendar: true
+    train_years: 5
+    validation_years: 1
+    test_years: 1
+    step_years: 1
+    max_folds: 2
+    min_train_observations: 252
+    seeds: [42]
+    algorithms: [equal_weight, buy_and_hold, markowitz, ppo]
+    variants: [base]
+    fit_hmm: true
+    select_on_validation: true
+    refit_frequency: 1
+    synthetic:
+      n_trajectories: 0
+      n_used: 0
+      seed: 42
+    ppo:
+      total_timesteps: 512
+      n_steps: 128
+      batch_size: 64
+      n_epochs: 4
+      n_envs: 1
+      verbose: 0
+  final:
+    calendar: true
+    train_years: 5
+    validation_years: 1
+    test_years: 1
+    step_years: 1
+    max_folds: null
+    min_train_observations: 252
+    seeds: [42, 43, 44]
+    algorithms: [equal_weight, buy_and_hold, markowitz, ppo, sac, dqn]
+    variants: [base]
+    ablation_variants: [base, risk, risk_regime]
+    fit_hmm: true
+    select_on_validation: true
+    refit_frequency: 1
+    require_confirm: true
+    synthetic:
+      n_trajectories: 0          # set explicitly; do not claim 100K unless used
+      n_used: 0
+      seed: 42
+    ppo:
+      total_timesteps: 20000
+    sac:
+      total_timesteps: 20000
+    dqn:
+      total_timesteps: 20000
+
+
+# Baseline strategies (Phase 4)
+baselines:
+  markowitz:
+    risk_aversion: 2.0
+    estimation_window: 252
+    rebalance_frequency: 21
+    max_position_size: 1.0
+  evaluation:
+    # Fixed historical period for baseline comparison (no result cherry-picking)
+    real_data:
+      start_date: "2018-01-01"
+      end_date: "2023-12-31"
+    synthetic:
+      trajectory_length: 504
+      seed: 42
