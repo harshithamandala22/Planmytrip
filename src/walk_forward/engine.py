@@ -170,7 +170,7 @@ def run_walk_forward(
                         )
                         run_dir = fdir / name / f"seed_{seed}"
                         if should_refit:
-                            pool, pool_info = train_pool_for_fold(returns, fold, vcfg)
+                            pool, pool_info = train_pool_for_fold(returns, fold, vcfg, tickers=tickers)
                             pool_info["algorithm"] = algo
                             pool_info["variant"] = variant
                             pool_info["seed"] = seed

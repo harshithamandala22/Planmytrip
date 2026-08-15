@@ -314,3 +314,51 @@ class TestGBM:
         assert info["n_used_trajectories"] == 10
         assert info["pool_design"]["mode"] == "synthetic_only"
         assert info["pool_design"]["historical_train_included"] is False
+
+    def test_fit_regime_aware_simulator_with_ticker_proxy_and_tickers_list(self):
+        """Regression test: fit_regime_aware_simulator should accept tickers when proxy is a ticker name.
+        
+        This tests the fix for:
+        ValueError: tickers are required when proxy is a ticker name
+        
+        The issue was that tickers were not being propagated through the call chain:
+        final_experiment → engine.run_walk_forward → train_pool_for_fold → fit_regime_aware_simulator
+        """
+        rng = np.random.default_rng(42)
+        # Create training data with 8 assets (representing the real ETF universe)
+        train = rng.normal(0.0005, 0.02, size=(250, 8))
+        
+        # The real ETF tickers used in the final experiment
+        real_tickers = ["SPY", "QQQ", "IEF", "TLT", "GLD", "VNQ", "DBC", "EFA"]
+        
+        # Config with ticker-based proxy (as used in final walk-forward on real data)
+        cfg = {
+            "regime": {
+                "enabled": True,
+                "n_regimes": 3,
+                "vol_window": 21,
+                "proxy": "SPY",  # This is a ticker name, not "equal_weight"
+            }
+        }
+        
+        # This should NOT raise ValueError("tickers are required when proxy is a ticker name")
+        # because tickers are now propagated through train_pool_for_fold
+        sim = fit_regime_aware_simulator(train, cfg, tickers=real_tickers, seed=42)
+        
+        # Verify the simulator is valid
+        assert sim is not None
+        assert sim.n_assets == 8
+        assert sim.n_regimes == 3
+        
+        # Verify we can generate trajectories from the fitted simulator
+        trajs = list(
+            generate_regime_aware_trajectories(
+                sim,
+                n_trajectories=5,
+                trajectory_length=50,
+                rng=np.random.default_rng(99),
+                chunk_size=5,
+            )
+        )
+        assert len(trajs) == 1
+        assert trajs[0].shape == (5, 50, 8)

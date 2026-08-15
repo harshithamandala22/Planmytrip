@@ -106,6 +106,8 @@ def train_pool_for_fold(
     returns: np.ndarray,
     fold: WalkForwardFold,
     config: dict[str, Any],
+    *,
+    tickers: list[str] | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Build the RL training pool for a fold.
 
@@ -132,7 +134,7 @@ def train_pool_for_fold(
 
         seed = int(syn.get("seed", config.get("seed", 42)))
         rng = np.random.default_rng(seed + 1000 * fold.fold_id)
-        sim = fit_regime_aware_simulator(train, config, seed=seed + fold.fold_id)
+        sim = fit_regime_aware_simulator(train, config, tickers=tickers, seed=seed + fold.fold_id)
         chunk_size = int(syn.get("chunk_size") or min(256, max(1, n_extra)))
         chunks = generate_regime_aware_trajectories(
             sim,
