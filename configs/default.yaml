@@ -283,9 +283,11 @@ walk_forward:
   step_obs: 30
   # Optional extra GBM for RL (independent of test returns). 0 = train window only.
   synthetic:
+    enabled: false
     n_trajectories: 0
     n_used: 0
     seed: 42
+    chunk_size: 256
   # Untuned risk overlay for risk / risk_regime variants (not optimized).
   risk_overlay:
     enable_slippage: false        # keep wealth costs comparable across variants
@@ -312,9 +314,11 @@ walk_forward:
     select_on_validation: false
     refit_frequency: 1
     synthetic:
+      enabled: false
       n_trajectories: 0
       n_used: 0
       seed: 42
+      chunk_size: 32
     environment:
       lookback_window: 5
     regime:
@@ -357,9 +361,11 @@ walk_forward:
     select_on_validation: true
     refit_frequency: 1
     synthetic:
+      enabled: false
       n_trajectories: 0
       n_used: 0
       seed: 42
+      chunk_size: 32
     ppo:
       total_timesteps: 512
       n_steps: 128
@@ -384,9 +390,12 @@ walk_forward:
     refit_frequency: 1
     require_confirm: true
     synthetic:
-      n_trajectories: 0          # set explicitly; do not claim 100K unless used
-      n_used: 0
+      enabled: true
+      n_trajectories: 100000
+      n_used: 100000
+      historical_included: false
       seed: 42
+      chunk_size: 4096
     ppo:
       total_timesteps: 20000
     sac:

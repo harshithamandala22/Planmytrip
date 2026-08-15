@@ -107,19 +107,58 @@ def train_pool_for_fold(
     fold: WalkForwardFold,
     config: dict[str, Any],
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Build the (n_traj, T, n_assets) pool used to train RL on this fold.
+    """Build the RL training pool for a fold.
 
-    Default: the historical train window as a single trajectory.
-    Optional extra GBM paths use YAML GBM parameters (not test returns).
+    The clean default is synthetic-only training when a synthetic pool is enabled.
+    Historical train-window data is kept only under an explicit opt-in for mixed
+    training, preserving backward compatibility for existing Phase 1–10 usages.
+    Test-period data is never included in fitting or pool generation.
     """
     train = training_returns(returns, fold)
-    pool = train[None, ...]
     syn = (config.get("walk_forward") or {}).get("synthetic") or {}
+    enabled = bool(syn.get("enabled", int(syn.get("n_trajectories", 0)) > 0))
     n_extra = int(syn.get("n_trajectories", 0))
+    include_historical = bool(syn.get("historical_included", False))
+    pool = train[None, ...] if include_historical else np.empty((0, train.shape[0], train.shape[1]), dtype=np.float64)
     generated = 0
-    used = 1
-    method = "historical_train_window"
-    if n_extra > 0:
+    used = 0
+    method = "historical_train_window" if include_historical else "synthetic_only"
+
+    if enabled and n_extra > 0:
+        from src.data.gbm import (
+            fit_regime_aware_simulator,
+            generate_regime_aware_trajectories,
+        )
+
+        seed = int(syn.get("seed", config.get("seed", 42)))
+        rng = np.random.default_rng(seed + 1000 * fold.fold_id)
+        sim = fit_regime_aware_simulator(train, config, seed=seed + fold.fold_id)
+        chunk_size = int(syn.get("chunk_size") or min(256, max(1, n_extra)))
+        chunks = generate_regime_aware_trajectories(
+            sim,
+            n_trajectories=n_extra,
+            trajectory_length=int(train.shape[0]),
+            rng=rng,
+            chunk_size=chunk_size,
+        )
+        extra = (
+            np.concatenate(list(chunks), axis=0)
+            if hasattr(chunks, "__iter__") and not isinstance(chunks, np.ndarray)
+            else chunks
+        )
+        generated = int(extra.shape[0])
+        cap = syn.get("n_used")
+        if cap is not None:
+            extra = extra[: int(cap)]
+        if include_historical:
+            pool = np.concatenate([train[None, ...], extra], axis=0)
+            used = int(pool.shape[0])
+            method = "historical_train_window + regime_aware_hmm_simulator"
+        else:
+            pool = extra
+            used = int(pool.shape[0])
+            method = "regime_aware_hmm_simulator"
+    elif n_extra > 0:
         from src.data.gbm import GBMParameters, generate_trajectories
 
         params = GBMParameters.from_config(config)
@@ -139,15 +178,57 @@ def train_pool_for_fold(
         cap = syn.get("n_used")
         if cap is not None:
             extra = extra[: int(cap)]
-        pool = np.concatenate([pool, extra], axis=0)
-        used = int(pool.shape[0])
-        method = "historical_train_window + independent_gbm"
+        if include_historical:
+            pool = np.concatenate([train[None, ...], extra], axis=0)
+            used = int(pool.shape[0])
+            method = "historical_train_window + independent_gbm"
+        else:
+            pool = extra
+            used = int(pool.shape[0])
+            method = "independent_gbm"
+    elif include_historical:
+        pool = train[None, ...]
+        used = 1
+    else:
+        pool = train[None, ...]
+        used = 1
+        method = "historical_train_window"
+
+    if pool.size == 0:
+        pool = train[None, ...]
+        used = 1
+        method = "historical_train_window"
+
     info = {
         "sampling_method": method,
         "n_generated_trajectories": generated,
         "n_used_trajectories": used,
         "train_length": int(train.shape[0]),
+        "n_assets": int(train.shape[1]),
+        "random_seed": int(syn.get("seed", config.get("seed", 42))),
+        "simulator_type": "regime_aware_hmm_gbm" if method.startswith("regime_aware") or method.startswith("historical_train_window + regime_aware") else "independent_gbm" if method.startswith("independent") or method.startswith("historical_train_window + independent") else "historical_train_window",
+        "regime_count": int((config.get("regime") or {}).get("n_regimes", 3)),
+        "generation_config": {
+            "enabled": enabled,
+            "n_trajectories": int(n_extra),
+            "n_used": int(syn.get("n_used", 0)) if syn.get("n_used") is not None else None,
+            "chunk_size": int(syn.get("chunk_size") or min(256, max(1, n_extra))),
+            "train_window_only": True,
+            "uses_test_data": False,
+            "historical_included": include_historical,
+        },
+        "regime_parameters": {
+            "proxy": str((config.get("regime") or {}).get("proxy", "equal_weight")),
+            "vol_window": int((config.get("regime") or {}).get("vol_window", 21)),
+            "n_regimes": int((config.get("regime") or {}).get("n_regimes", 3)),
+            "encoding": str((config.get("regime") or {}).get("encoding", "onehot")),
+        },
         "includes_test_returns": False,
+        "pool_design": {
+            "mode": "synthetic_only" if (enabled and n_extra > 0 and not include_historical) else "mixed" if include_historical and (generated > 0 or n_extra > 0) else "historical_only",
+            "historical_train_included": include_historical,
+            "synthetic_train_enabled": enabled,
+        },
     }
     return pool, info
 

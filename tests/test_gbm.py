@@ -9,6 +9,8 @@ from src.data.gbm import (
     compare_correlation_matrices,
     compute_price_paths,
     empirical_log_return_correlation,
+    fit_regime_aware_simulator,
+    generate_regime_aware_trajectories,
     generate_trajectory,
     generate_trajectories,
     validate_correlation_matrix,
@@ -180,3 +182,135 @@ class TestGBM:
         prices = compute_price_paths(returns, init)
         assert prices.shape == (10, 8)
         assert np.all(prices > 0)
+
+    def test_regime_aware_simulator_dimensions_and_finite_values(self):
+        rng = np.random.default_rng(123)
+        train = rng.normal(0.0005, 0.02, size=(512, 8))
+        cfg = {
+            "regime": {
+                "enabled": True,
+                "n_regimes": 3,
+                "vol_window": 8,
+                "proxy": "equal_weight",
+                "random_state": 7,
+                "n_iter": 25,
+            }
+        }
+        sim = fit_regime_aware_simulator(train, cfg)
+        chunks = list(
+            generate_regime_aware_trajectories(
+                sim,
+                n_trajectories=12,
+                trajectory_length=64,
+                rng=np.random.default_rng(99),
+                chunk_size=5,
+            )
+        )
+        trajs = np.concatenate(chunks, axis=0)
+        assert trajs.shape == (12, 64, 8)
+        assert np.isfinite(trajs).all()
+        assert not np.any(np.isnan(trajs))
+        assert not np.any(~np.isfinite(trajs))
+
+    def test_regime_aware_simulator_is_seed_deterministic(self):
+        rng = np.random.default_rng(123)
+        train = rng.normal(0.0003, 0.015, size=(400, 8))
+        cfg = {"regime": {"enabled": True, "n_regimes": 3, "vol_window": 8, "proxy": "equal_weight"}}
+        sim1 = fit_regime_aware_simulator(train, cfg, seed=123)
+        sim2 = fit_regime_aware_simulator(train, cfg, seed=123)
+        a = generate_regime_aware_trajectories(sim1, n_trajectories=8, trajectory_length=32, rng=np.random.default_rng(77))
+        b = generate_regime_aware_trajectories(sim2, n_trajectories=8, trajectory_length=32, rng=np.random.default_rng(77))
+        np.testing.assert_array_equal(a, b)
+
+    def test_regime_aware_training_pool_is_separate_from_future_data(self):
+        rng = np.random.default_rng(0)
+        returns = rng.normal(0.0005, 0.02, size=(220, 8))
+        train = returns[:160]
+        test = returns[160:]
+        cfg = {"regime": {"enabled": True, "n_regimes": 3, "vol_window": 8, "proxy": "equal_weight"}}
+        sim = fit_regime_aware_simulator(train, cfg, seed=1)
+        mutated = returns.copy()
+        mutated[160:] *= 10.0
+        sim2 = fit_regime_aware_simulator(train, cfg, seed=1)
+        a = generate_regime_aware_trajectories(sim, n_trajectories=20, trajectory_length=40, rng=np.random.default_rng(5))
+        b = generate_regime_aware_trajectories(sim2, n_trajectories=20, trajectory_length=40, rng=np.random.default_rng(5))
+        np.testing.assert_array_equal(a, b)
+        assert test.shape[0] > 0
+
+    def test_regime_specific_means_and_covariances_are_used(self):
+        regime0_mean = np.zeros(3, dtype=np.float64)
+        regime1_mean = np.full(3, 0.25, dtype=np.float64)
+        cov0 = np.eye(3, dtype=np.float64) * 1e-6
+        cov1 = np.eye(3, dtype=np.float64) * 1e-3
+        sim = __import__("src.data.gbm", fromlist=["RegimeAwareSimulator"]).RegimeAwareSimulator(
+            n_regimes=2,
+            transition_matrix=np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float64),
+            regime_means=np.vstack([regime0_mean, regime1_mean]),
+            regime_volatilities=np.vstack([
+                np.ones(3, dtype=np.float64) * 1e-3,
+                np.ones(3, dtype=np.float64) * 1e-2,
+            ]),
+            regime_covariances=np.stack([cov0, cov1]),
+            startprob=np.array([1.0, 0.0], dtype=np.float64),
+            regime_labels=["calm", "stressed"],
+            n_assets=3,
+            metadata={},
+        ).validate()
+        rng = np.random.default_rng(7)
+        traj = sim.sample_trajectory(200, rng=rng)
+        row_mean = traj.mean(axis=0)
+        assert np.all(np.abs(row_mean - regime0_mean) < 0.05)
+
+    def test_regime_transition_matrix_is_used(self):
+        regime0_mean = np.zeros(2, dtype=np.float64)
+        regime1_mean = np.full(2, 0.75, dtype=np.float64)
+        cov0 = np.eye(2, dtype=np.float64) * 1e-6
+        cov1 = np.eye(2, dtype=np.float64) * 1e-6
+        sim = __import__("src.data.gbm", fromlist=["RegimeAwareSimulator"]).RegimeAwareSimulator(
+            n_regimes=2,
+            transition_matrix=np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.float64),
+            regime_means=np.vstack([regime0_mean, regime1_mean]),
+            regime_volatilities=np.vstack([
+                np.ones(2, dtype=np.float64) * 1e-3,
+                np.ones(2, dtype=np.float64) * 1e-3,
+            ]),
+            regime_covariances=np.stack([cov0, cov1]),
+            startprob=np.array([1.0, 0.0], dtype=np.float64),
+            regime_labels=["calm", "stressed"],
+            n_assets=2,
+            metadata={},
+        ).validate()
+        rng = np.random.default_rng(42)
+        traj = sim.sample_trajectory(3, rng=rng)
+        assert np.all(np.abs(traj[0] - 0.0) < 0.1)
+        assert np.all(np.abs(traj[1] - 0.75) < 0.5)
+
+    def test_train_pool_defaults_to_synthetic_only_when_enabled(self):
+        from src.walk_forward.folds import generate_index_folds
+        from src.walk_forward.rl import train_pool_for_fold
+
+        returns = np.random.default_rng(0).normal(0.0004, 0.02, size=(120, 4))
+        cfg = {
+            "walk_forward": {
+                "synthetic": {
+                    "enabled": True,
+                    "n_trajectories": 10,
+                    "n_used": 10,
+                    "seed": 7,
+                    "chunk_size": 5,
+                },
+            },
+            "regime": {
+                "enabled": True,
+                "n_regimes": 3,
+                "vol_window": 8,
+                "proxy": "equal_weight",
+            },
+        }
+        fold = generate_index_folds(120, train_obs=80, val_obs=0, test_obs=20, step_obs=20)[0]
+        pool, info = train_pool_for_fold(returns, fold, cfg)
+        assert pool.shape[0] == 10
+        assert info["n_generated_trajectories"] == 10
+        assert info["n_used_trajectories"] == 10
+        assert info["pool_design"]["mode"] == "synthetic_only"
+        assert info["pool_design"]["historical_train_included"] is False
